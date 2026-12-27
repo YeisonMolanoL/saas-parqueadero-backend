@@ -1,3 +1,4 @@
+import { v4 as uuidv4 } from 'uuid';
 import type { IClienteMensualRepository } from '../../domain/repositories/IClienteMensualRepository.js';
 import type { ITicketRepository } from '../../domain/repositories/ITicketRepository.js';
 import type { IActualizarClienteMensualDTO } from '../../domain/types/clienteMensual.types.js';
@@ -24,7 +25,11 @@ export class GestionarClienteMensualUseCase {
         const cliente = await this.clienteMensualRepository.buscarPorId(id, parqueaderoId);
         if (!cliente) throw new Error('La mensualidad no existe.');
         if (!placaNueva.trim()) throw new TypeError('La nueva placa es requerida.');
-        if (cliente.placa === placaNueva.trim().toUpperCase()) return cliente;
+        const placaNuevaLimpia = placaNueva.trim().toUpperCase();
+        if (!/^[A-Z0-9-]{1,10}$/.test(placaNuevaLimpia)) {
+            throw new TypeError('La placa es inválida: debe tener entre 1 y 10 caracteres alfanuméricos.');
+        }
+        if (cliente.placa === placaNuevaLimpia) return cliente;
 
         const ticketActivo = await this.ticketRepository.buscarTicketActivoPorPlaca(parqueaderoId, cliente.placa);
         if (ticketActivo) {
@@ -35,6 +40,18 @@ export class GestionarClienteMensualUseCase {
             throw new Error('La nueva placa ya está registrada en otra mensualidad.');
         }
         return this.clienteMensualRepository.cambiarPlaca(id, parqueaderoId, usuarioId, placaNueva);
+    }
+
+    async cambiarTelefono(id: number, parqueaderoId: number, usuarioId: number, telefonoNuevo: string) {
+        const telefonoLimpio = telefonoNuevo.trim();
+        if (!telefonoLimpio) throw new TypeError('El nuevo número de WhatsApp es requerido.');
+        if (String(telefonoLimpio).replace(/\D/g, '').length > 20) {
+            throw new TypeError('El teléfono de WhatsApp es inválido.');
+        }
+        const cliente = await this.clienteMensualRepository.buscarPorId(id, parqueaderoId);
+        if (!cliente) throw new Error('La mensualidad no existe.');
+        const codigoQrNuevo = uuidv4();
+        return this.clienteMensualRepository.cambiarTelefono(id, parqueaderoId, usuarioId, telefonoLimpio, codigoQrNuevo);
     }
 
     async cancelar(id: number, parqueaderoId: number, usuarioId: number, motivo: string) {

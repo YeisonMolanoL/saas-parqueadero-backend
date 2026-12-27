@@ -10,22 +10,25 @@ import type {
     IPaginaMensualidades,
     IResumenMensualidades,
     IReciboMensualidad,
-    IClienteMensualDetalle
+    IClienteMensualDetalle,
+    IClienteMensualQr,
+    IIntencionPagoMensualidad
 } from '../../domain/types/clienteMensual.types.js';
 import { dbPool } from '../database/mysql.config.js';
 import type { ResultSetHeader, RowDataPacket } from 'mysql2';
 import type { PoolConnection } from 'mysql2/promise';
 import type { ClienteRow, PagoRow } from '../types/mensual-mysql.types.js';
 import type { IPeriodoMensualidad } from '../../domain/services/CalcularPeriodoMensualidad.js';
+import { v4 as uuidv4 } from 'uuid';
 
 export class MySQLClienteMensualRepository implements IClienteMensualRepository {
 
     async crearCliente(datos: ICrearClienteMensualDTO): Promise<IClienteMensual> {
         const query = `
       INSERT INTO clientes_mensuales (
-                parqueadero_id, placa, nombre_propietario, tratamiento, telefono_whatsapp,
+                parqueadero_id, placa, codigo_qr, nombre_propietario, tratamiento, telefono_whatsapp,
         documento_identidad, dia_pago_mensual, fecha_inicio, fecha_vencimiento, estado
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'AL_DIA')
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AL_DIA')
     `;
 
         const fechaInicio = datos.fechaInicioContrato ? new Date(datos.fechaInicioContrato) : new Date();
@@ -36,6 +39,7 @@ export class MySQLClienteMensualRepository implements IClienteMensualRepository 
         const [result] = await dbPool.execute<ResultSetHeader>(query, [
             datos.parqueaderoId,
             datos.placa.toUpperCase().trim(),
+            uuidv4(),
             datos.nombreCliente.trim(),
             datos.tratamiento,
             datos.telefono ?? '',
@@ -51,7 +55,7 @@ export class MySQLClienteMensualRepository implements IClienteMensualRepository 
 
     async buscarPorId(id: number, parqueaderoId: number): Promise<IClienteMensual | null> {
         const query = `
-    SELECT id, parqueadero_id, usuario_id, placa, nombre_propietario, tratamiento,
+    SELECT id, parqueadero_id, usuario_id, placa, codigo_qr, nombre_propietario, tratamiento,
              telefono_whatsapp, documento_identidad, dia_pago_mensual, fecha_inicio, fecha_vencimiento, estado, creado_en
       FROM clientes_mensuales
       WHERE id = ? AND parqueadero_id = ?
@@ -62,9 +66,22 @@ export class MySQLClienteMensualRepository implements IClienteMensualRepository 
         return this.mapearCliente(rows[0]);
     }
 
+    async buscarPorUsuarioId(usuarioId: number): Promise<IClienteMensual | null> {
+        const query = `
+    SELECT id, parqueadero_id, usuario_id, placa, codigo_qr, nombre_propietario, tratamiento,
+             telefono_whatsapp, documento_identidad, dia_pago_mensual, fecha_inicio, fecha_vencimiento, estado, creado_en
+      FROM clientes_mensuales
+      WHERE usuario_id = ?
+      LIMIT 1
+    `;
+        const [rows] = await dbPool.execute<ClienteRow[]>(query, [usuarioId]);
+        if (!rows[0]) return null;
+        return this.mapearCliente(rows[0]);
+    }
+
     async obtenerDetalle(id: number, parqueaderoId: number): Promise<IClienteMensualDetalle | null> {
         const [rows] = await dbPool.execute<RowDataPacket[]>(`
-            SELECT cliente.id, cliente.parqueadero_id, cliente.placa, cliente.nombre_propietario,
+            SELECT cliente.id, cliente.parqueadero_id, cliente.placa, cliente.codigo_qr, cliente.nombre_propietario,
                    cliente.tratamiento, cliente.telefono_whatsapp, cliente.documento_identidad,
                    cliente.dia_pago_mensual, cliente.fecha_inicio, cliente.fecha_vencimiento,
                    cliente.estado, cliente.creado_en, parqueadero.nombre_comercial,
@@ -95,7 +112,7 @@ export class MySQLClienteMensualRepository implements IClienteMensualRepository 
 
     async buscarPorPlaca(placa: string, parqueaderoId: number): Promise<IClienteMensual | null> {
         const query = `
-    SELECT id, parqueadero_id, usuario_id, placa, nombre_propietario, tratamiento,
+    SELECT id, parqueadero_id, usuario_id, placa, codigo_qr, nombre_propietario, tratamiento,
              telefono_whatsapp, documento_identidad, dia_pago_mensual, fecha_inicio, fecha_vencimiento, estado, creado_en
       FROM clientes_mensuales
       WHERE placa = ? AND parqueadero_id = ?
@@ -104,6 +121,30 @@ export class MySQLClienteMensualRepository implements IClienteMensualRepository 
         const [rows] = await dbPool.execute<ClienteRow[]>(query, [placa.toUpperCase().trim(), parqueaderoId]);
         if (!rows[0]) return null;
         return this.mapearCliente(rows[0]);
+    }
+
+    async buscarPorCodigoQr(codigoQr: string): Promise<IClienteMensualQr | null> {
+        const [rows] = await dbPool.execute<RowDataPacket[]>(`
+            SELECT cliente.id, cliente.parqueadero_id, cliente.placa, cliente.nombre_propietario,
+                   cliente.tratamiento, cliente.fecha_vencimiento, cliente.estado,
+                   parqueadero.nombre_comercial
+            FROM clientes_mensuales cliente
+            INNER JOIN parqueaderos parqueadero ON parqueadero.id = cliente.parqueadero_id
+            WHERE cliente.codigo_qr = ?
+            LIMIT 1
+        `, [codigoQr.trim()]);
+        const fila = rows[0];
+        if (!fila) return null;
+        return {
+            id: fila.id,
+            parqueaderoId: fila.parqueadero_id,
+            placa: fila.placa,
+            nombreCliente: fila.nombre_propietario,
+            tratamiento: fila.tratamiento ?? undefined,
+            fechaVencimiento: new Date(fila.fecha_vencimiento),
+            estado: fila.estado,
+            nombreParqueadero: fila.nombre_comercial
+        };
     }
 
     async obtenerNombreParqueadero(parqueaderoId: number): Promise<string> {
@@ -146,6 +187,27 @@ export class MySQLClienteMensualRepository implements IClienteMensualRepository 
             `, [datos.nombreCliente.trim(), datos.tratamiento, datos.telefono.trim(), datos.documentoIdentidad ?? null, datos.diaPagoMensual, id, parqueaderoId]);
             if (result.affectedRows !== 1) throw new Error('La mensualidad no existe o está cancelada.');
             await this.registrarAuditoria(connection, parqueaderoId, usuarioId, 'ACTUALIZACION_MENSUALIDAD', id);
+            await connection.commit();
+        } catch (error: unknown) {
+            await connection.rollback();
+            throw error;
+        } finally {
+            connection.release();
+        }
+        return this.obtenerClienteActualizado(id, parqueaderoId);
+    }
+
+    async cambiarTelefono(id: number, parqueaderoId: number, usuarioId: number, telefonoNuevo: string, codigoQrNuevo: string): Promise<IClienteMensual> {
+        const connection = await dbPool.getConnection();
+        try {
+            await connection.beginTransaction();
+            const [result] = await connection.execute<ResultSetHeader>(`
+                UPDATE clientes_mensuales
+                SET telefono_whatsapp = ?, codigo_qr = ?
+                WHERE id = ? AND parqueadero_id = ? AND estado != 'CANCELADA'
+            `, [telefonoNuevo, codigoQrNuevo, id, parqueaderoId]);
+            if (result.affectedRows !== 1) throw new Error('La mensualidad no existe o está cancelada.');
+            await this.registrarAuditoria(connection, parqueaderoId, usuarioId, 'CAMBIO_TELEFONO_MENSUALIDAD', id);
             await connection.commit();
         } catch (error: unknown) {
             await connection.rollback();
@@ -226,7 +288,7 @@ export class MySQLClienteMensualRepository implements IClienteMensualRepository 
 
     async listarPorParqueadero(parqueaderoId: number): Promise<IClienteMensual[]> {
         const query = `
-    SELECT id, parqueadero_id, usuario_id, placa, nombre_propietario, tratamiento,
+    SELECT id, parqueadero_id, usuario_id, placa, codigo_qr, nombre_propietario, tratamiento,
              telefono_whatsapp, documento_identidad, dia_pago_mensual, fecha_inicio, fecha_vencimiento, estado, creado_en
       FROM clientes_mensuales
       WHERE parqueadero_id = ?
@@ -248,7 +310,7 @@ export class MySQLClienteMensualRepository implements IClienteMensualRepository 
             AND (? IS NULL OR estado = ?)
         `;
         const [rows] = await dbPool.execute<ClienteRow[]>(`
-            SELECT id, codigo_consulta, parqueadero_id, usuario_id, placa, nombre_propietario, tratamiento,
+            SELECT id, parqueadero_id, usuario_id, placa, codigo_qr, nombre_propietario, tratamiento,
                    telefono_whatsapp, documento_identidad, dia_pago_mensual, fecha_inicio, fecha_vencimiento, estado, creado_en
             FROM clientes_mensuales
             WHERE ${condicion}
@@ -346,14 +408,15 @@ export class MySQLClienteMensualRepository implements IClienteMensualRepository 
             await connection.beginTransaction();
             const queryCliente = `
           INSERT INTO clientes_mensuales (
-                    parqueadero_id, usuario_id, placa, nombre_propietario, tratamiento, telefono_whatsapp,
+                    parqueadero_id, usuario_id, placa, codigo_qr, nombre_propietario, tratamiento, telefono_whatsapp,
                 documento_identidad, dia_pago_mensual, fecha_inicio, fecha_vencimiento, estado
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AL_DIA')
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AL_DIA')
         `;
             const [result] = await connection.execute<ResultSetHeader>(queryCliente, [
                 datos.parqueaderoId,
                 usuarioId,
                 datos.placa.toUpperCase().trim(),
+                uuidv4(),
                 datos.nombreCliente.trim(),
                 datos.tratamiento,
                 datos.telefono ?? '',
@@ -482,15 +545,50 @@ export class MySQLClienteMensualRepository implements IClienteMensualRepository 
     }
 
     private async marcarIntencionPagada(connection: PoolConnection, datos: IRegistrarPagoMensualidadDTO, pagoId: number): Promise<void> {
-        if (datos.canal !== 'FISICO' || !datos.cicloRenovado) {
+        if (!datos.cicloRenovado) {
             return;
         }
         await connection.execute(`
             UPDATE intenciones_pago_mensualidades
-            SET estado = 'PAGADA', pago_mensualidad_id = ?
-            WHERE cliente_id = ? AND fecha_vencimiento_ciclo = ? AND canal = 'WHATSAPP'
-              AND estado = 'PENDIENTE_PAGO_PRESENCIAL'
-        `, [pagoId, datos.clienteMensualId, datos.cicloRenovado]);
+            SET estado = 'PAGADA',
+                pago_mensualidad_id = ?,
+                metodo_pago = ?
+            WHERE cliente_id = ? AND fecha_vencimiento_ciclo = DATE(?)
+              AND estado IN ('PENDIENTE_PAGO_PRESENCIAL', 'PENDIENTE_PAGO_DIGITAL')
+        `, [pagoId, datos.metodoPago, datos.clienteMensualId, datos.cicloRenovado]);
+    }
+
+    async crearIntencionDigital(
+        parqueaderoId: number,
+        clienteMensualId: number,
+        monto: number,
+        metodoPago: 'NEQUI' | 'DAVIPLATA' | 'WOMPI_BRE_B',
+        referenciaExterna: string,
+        fechaVencimientoCiclo: Date,
+        fechaExpiracion: Date
+    ): Promise<IIntencionPagoMensualidad> {
+        await dbPool.execute(`
+            DELETE FROM intenciones_pago_mensualidades
+            WHERE cliente_id = ? AND canal = 'DIGITAL'
+              AND estado IN ('PENDIENTE_PAGO_DIGITAL', 'PENDIENTE_VERIFICACION', 'RECHAZADA', 'CANCELADA', 'EXPIRADA')
+        `, [clienteMensualId]);
+        const [result] = await dbPool.execute<ResultSetHeader>(`
+            INSERT INTO intenciones_pago_mensualidades
+              (parqueadero_id, cliente_id, canal, metodo_pago, estado, monto,
+               fecha_vencimiento_ciclo, fecha_expiracion, referencia_externa, creado_en)
+            VALUES (?, ?, 'DIGITAL', ?, 'PENDIENTE_PAGO_DIGITAL', ?, DATE(?), DATE(?), ?, NOW())
+        `, [parqueaderoId, clienteMensualId, metodoPago, monto, fechaVencimientoCiclo, fechaExpiracion, referenciaExterna]);
+        return {
+            id: result.insertId,
+            clienteMensualId,
+            parqueaderoId,
+            canal: 'DIGITAL',
+            metodoPago,
+            estado: 'PENDIENTE_PAGO_DIGITAL',
+            monto,
+            fechaExpiracion,
+            referenciaExterna
+        };
     }
 
     private async insertarNotificacionRenovada(
@@ -538,9 +636,9 @@ export class MySQLClienteMensualRepository implements IClienteMensualRepository 
     private mapearCliente(fila: ClienteRow): IClienteMensual {
         return {
             id: fila.id,
-            codigoQr: fila.codigo_consulta,
             parqueaderoId: fila.parqueadero_id,
             placa: fila.placa,
+            codigoQr: fila.codigo_qr ?? undefined,
             nombreCliente: fila.nombre_propietario,
             tratamiento: fila.tratamiento ?? undefined,
             telefono: fila.telefono_whatsapp,

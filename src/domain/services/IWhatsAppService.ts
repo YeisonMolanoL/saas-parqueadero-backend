@@ -1,4 +1,4 @@
-import type { TratamientoCliente } from '../types/clienteMensual.types.js';
+import type { MetodoPagoDigital, TratamientoCliente } from '../types/clienteMensual.types.js';
 
 export interface DTOBienvenidaBaileys {
     telefono: string;
@@ -42,6 +42,20 @@ export interface DTORespuestaRenovacionMensualidad {
     fechaLimite?: Date | undefined;
 }
 
+export interface DTOInstruccionPagoDigital {
+    telefono: string;
+    nombreCliente: string;
+    tratamiento?: TratamientoCliente | undefined;
+    placa: string;
+    textoInstruccion: string;
+}
+
+export interface DTOMenuRenovacionMensualidad {
+    telefono: string;
+    placa: string;
+    metodosDigitales: MetodoPagoDigital[];
+}
+
 export interface DTOReciboMensualidad {
     telefono: string;
     nombreCliente: string;
@@ -65,6 +79,16 @@ export interface DTOBienvenidaMensualidad {
     monto: number;
     diaPagoMensual: number;
     fechaVencimiento: Date;
+    codigoQr: string;
+}
+
+export interface DTOCambioTelefonoMensualidad {
+    telefono: string;
+    nombreCliente: string;
+    tratamiento?: TratamientoCliente | undefined;
+    placa: string;
+    nombreParqueadero: string;
+    codigoQr: string;
 }
 
 export interface DTOCodigoRecuperacion {
@@ -106,11 +130,13 @@ export interface IWhatsAppService {
 
     enviarConfirmacionSalida(datos: DTOConfirmacionSalida): Promise<boolean>;
     enviarNotificacionMensualidad(datos: DTONotificacionMensualidad): Promise<boolean>;
-    enviarMenuRenovacionMensualidad(datos: DTORespuestaRenovacionMensualidad): Promise<boolean>;
+    enviarMenuRenovacionMensualidad(datos: DTOMenuRenovacionMensualidad): Promise<boolean>;
     enviarConfirmacionRechazoRenovacion(telefono: string, placa: string): Promise<boolean>;
     enviarConfirmacionCancelacionRenovacion(telefono: string, placa: string): Promise<boolean>;
     enviarInstruccionPagoPresencial(datos: DTORespuestaRenovacionMensualidad): Promise<boolean>;
+    enviarInstruccionPagoDigital(datos: DTOInstruccionPagoDigital): Promise<boolean>;
     enviarReciboMensualidad(datos: DTOReciboMensualidad): Promise<boolean>;
     enviarBienvenidaMensualidad(datos: DTOBienvenidaMensualidad): Promise<boolean>;
+    enviarNuevoQrMensualidad(datos: DTOCambioTelefonoMensualidad): Promise<boolean>;
     enviarCodigoRecuperacion(datos: DTOCodigoRecuperacion): Promise<boolean>;
 }

@@ -11,6 +11,14 @@ import { ConsultarTrazabilidadMensualidadUseCase } from '../../application/use-c
 import { MySQLTrazabilidadMensualidadRepository } from '../../infrastructure/repositories/MySQLTrazabilidadMensualidadRepository.js';
 import { ReintentarNotificacionMensualidadUseCase } from '../../application/use-cases/ReintentarNotificacionMensualidadUseCase.js';
 import { MySQLNotificacionMensualidadRepository } from '../../infrastructure/repositories/MySQLNotificacionMensualidadRepository.js';
+import { ConsultarEstadoMensualidadQrUseCase } from '../../application/use-cases/ConsultarEstadoMensualidadQrUseCase.js';
+import { MySQLPlanSaasRepository } from '../../infrastructure/repositories/MySQLPlanSaasRepository.js';
+import { CrearCobroDigitalMensualidadUseCase } from '../../application/use-cases/CrearCobroDigitalMensualidadUseCase.js';
+import { MySQLConfiguracionCobrosDigitalesRepository } from '../../infrastructure/repositories/MySQLConfiguracionCobrosDigitalesRepository.js';
+import { PasarelaCobroReferenciaService } from '../../infrastructure/services/PasarelaCobroReferenciaService.js';
+
+const METODOS_PAGO_DIGITALES = new Set(['WOMPI_PSE', 'WOMPI_TARJETA', 'WOMPI_BRE_B', 'NEQUI', 'DAVIPLATA']);
+const planRepository = new MySQLPlanSaasRepository();
 
 const clienteRepository = new MySQLClienteMensualRepository();
 const turnoRepository = new MySQLTurnoRepository();
@@ -22,8 +30,90 @@ const registrarPagoUseCase = new RegistrarPagoMensualidadUseCase(clienteReposito
 const gestionarClienteUseCase = new GestionarClienteMensualUseCase(clienteRepository, ticketRepository);
 const trazabilidadUseCase = new ConsultarTrazabilidadMensualidadUseCase(new MySQLTrazabilidadMensualidadRepository());
 const reintentarNotificacionUseCase = new ReintentarNotificacionMensualidadUseCase(new MySQLNotificacionMensualidadRepository());
+const consultarEstadoQrUseCase = new ConsultarEstadoMensualidadQrUseCase(clienteRepository, ticketRepository);
+const crearCobroDigitalUseCase = new CrearCobroDigitalMensualidadUseCase(
+    clienteRepository,
+    new MySQLConfiguracionCobrosDigitalesRepository(),
+    tarifaRepository,
+    new PasarelaCobroReferenciaService()
+);
 
 export class ClienteMensualController {
+
+    static async consultarEstadoPorQr(req: Request, res: Response): Promise<void> {
+        try {
+            const { codigoQr } = req.params as Record<string, string>;
+            if (!codigoQr?.trim()) {
+                res.status(400).json({ error: 'Código QR requerido.' });
+                return;
+            }
+            const resultado = await consultarEstadoQrUseCase.ejecutar(codigoQr.trim());
+            res.status(200).json({ data: resultado });
+        } catch (error: unknown) {
+            res.status(404).json({ error: error instanceof Error ? error.message : 'No fue posible consultar el estado de la mensualidad.' });
+        }
+    }
+
+    // GET /api/v1/clientes-mensuales/mi-mensualidad
+    // Autoservicio del rol CLIENTE: devuelve su mensualidad, estado, pagos y ticket activo del día.
+    static async miMensualidad(req: Request, res: Response): Promise<void> {
+        try {
+            const usuarioId = req.user!.usuarioId;
+            const cliente = await clienteRepository.buscarPorUsuarioId(usuarioId);
+            if (!cliente) {
+                res.status(404).json({ error: 'No tienes una mensualidad asociada a esta cuenta.' });
+                return;
+            }
+
+            const [pagos, ticketActivo, nombreParqueadero] = await Promise.all([
+                clienteRepository.listarPagosPorCliente(cliente.id, cliente.parqueaderoId),
+                ticketRepository.buscarTicketActivoPorPlaca(cliente.parqueaderoId, cliente.placa),
+                clienteRepository.obtenerNombreParqueadero(cliente.parqueaderoId),
+            ]);
+
+            const hoy = new Date();
+            const vencimiento = new Date(cliente.fechaVencimiento);
+            let estadoCalculado: 'AL_DIA' | 'POR_VENCER' | 'VENCIDO' | 'CANCELADA' = cliente.estado;
+            if (cliente.estado !== 'CANCELADA') {
+                const diasRestantes = Math.ceil((vencimiento.getTime() - hoy.getTime()) / 86400000);
+                estadoCalculado = diasRestantes < 0 ? 'VENCIDO' : diasRestantes <= 3 ? 'POR_VENCER' : 'AL_DIA';
+            }
+
+            res.status(200).json({
+                data: {
+                    cliente: {
+                        id: cliente.id,
+                        placa: cliente.placa,
+                        codigoQr: cliente.codigoQr,
+                        nombreCliente: cliente.nombreCliente,
+                        tratamiento: cliente.tratamiento,
+                        telefono: cliente.telefono,
+                        fechaVencimiento: cliente.fechaVencimiento,
+                        diaPagoMensual: cliente.diaPagoMensual,
+                        parqueaderoId: cliente.parqueaderoId,
+                    },
+                    nombreParqueadero,
+                    estadoMensualidad: estadoCalculado,
+                    ticketActivo: ticketActivo ? {
+                        id: ticketActivo.id,
+                        placa: ticketActivo.placa,
+                        codigoQr: ticketActivo.codigoQr,
+                        fechaEntrada: ticketActivo.fechaEntrada,
+                        tipoVehiculo: ticketActivo.tipoVehiculo,
+                    } : null,
+                    pagos: pagos.slice(0, 6).map((pago) => ({
+                        id: pago.id,
+                        monto: pago.monto,
+                        metodoPago: pago.metodoPago,
+                        fechaPago: pago.fechaPago,
+                        periodoPagadoFin: pago.periodoPagadoFin,
+                    })),
+                },
+            });
+        } catch (error: unknown) {
+            res.status(400).json({ error: error instanceof Error ? error.message : 'No fue posible consultar tu mensualidad.' });
+        }
+    }
 
     static async reintentarNotificacion(req: Request, res: Response): Promise<void> {
         try {
@@ -133,11 +223,22 @@ export class ClienteMensualController {
                 return;
             }
 
+            const metodoPagoEfectivo = metodoPago || 'EFECTIVO';
+            if (METODOS_PAGO_DIGITALES.has(metodoPagoEfectivo)) {
+                const acceso = await planRepository.obtenerVigenteYEstado(parqueaderoId);
+                const planPermiteDigital = acceso.estadoParqueadero === 'PRUEBA_GRATUITA'
+                    || acceso.plan?.soportaPagosDigitales === true;
+                if (!planPermiteDigital) {
+                    res.status(403).json({ error: 'Tu plan actual no incluye pagos digitales (WOMPI/NEQUI). Mejora tu plan desde Mi perfil.' });
+                    return;
+                }
+            }
+
             const pago = await registrarPagoUseCase.ejecutar(usuarioId, {
                 clienteMensualId: Number(id),
                 parqueaderoId,
                 monto: 0,
-                metodoPago: metodoPago || 'EFECTIVO',
+                metodoPago: metodoPagoEfectivo,
                 canal: 'FISICO',
                 idempotencyKey: idempotencyKey.trim(),
                 observaciones
@@ -154,8 +255,17 @@ export class ClienteMensualController {
         try {
             const { id } = req.params;
             const { parqueaderoId } = req.user!;
-
-            const pagos = await clienteRepository.listarPagosPorCliente(Number(id), parqueaderoId);
+            const clienteId = Number(id);
+            if (!Number.isInteger(clienteId) || clienteId <= 0) {
+                res.status(400).json({ error: 'El identificador del cliente no es válido.' });
+                return;
+            }
+            const cliente = await clienteRepository.obtenerDetalle(clienteId, parqueaderoId);
+            if (!cliente) {
+                res.status(404).json({ error: 'El cliente no existe o no pertenece a este parqueadero.' });
+                return;
+            }
+            const pagos = await clienteRepository.listarPagosPorCliente(clienteId, parqueaderoId);
             res.status(200).json({ data: pagos });
         } catch (error: any) {
             res.status(400).json({ error: error.message });
@@ -212,6 +322,31 @@ export class ClienteMensualController {
         }
     }
 
+    // POST /api/v1/clientes-mensuales/:id/cambiar-telefono (Solo ADMIN_PARQUEADERO)
+    static async cambiarTelefono(req: Request, res: Response): Promise<void> {
+        try {
+            const { parqueaderoId, usuarioId } = req.user!;
+            const telefonoNuevo = String(req.body.telefonoNuevo ?? '');
+            const cliente = await gestionarClienteUseCase.cambiarTelefono(Number(req.params.id), parqueaderoId, usuarioId, telefonoNuevo);
+
+            const nombreParqueadero = await clienteRepository.obtenerNombreParqueadero(parqueaderoId);
+            whatsappService.enviarNuevoQrMensualidad({
+                telefono: cliente.telefono ?? telefonoNuevo,
+                nombreCliente: cliente.nombreCliente,
+                tratamiento: cliente.tratamiento,
+                placa: cliente.placa,
+                nombreParqueadero,
+                codigoQr: cliente.codigoQr ?? ''
+            }).catch(() => {
+                console.error('No fue posible enviar el nuevo QR de mensualidad por WhatsApp.');
+            });
+
+            res.status(200).json({ mensaje: 'Teléfono actualizado y nuevo código QR generado y enviado por WhatsApp.', data: cliente });
+        } catch (error: unknown) {
+            res.status(400).json({ error: error instanceof Error ? error.message : 'No fue posible cambiar el teléfono.' });
+        }
+    }
+
     static async cancelar(req: Request, res: Response): Promise<void> {
         try {
             const { parqueaderoId, usuarioId } = req.user!;
@@ -230,6 +365,35 @@ export class ClienteMensualController {
         } catch (error: unknown) {
             res.status(400).json({ error: error instanceof Error ? error.message : 'No fue posible reactivar la mensualidad.' });
         }
+    }
+
+    // POST /api/v1/clientes-mensuales/:id/cobros-digitales (crea intención de cobro por referencia)
+    static async crearCobroDigital(req: Request, res: Response): Promise<void> {
+        try {
+            const { parqueaderoId } = req.user!;
+            const metodoPago = ClienteMensualController.normalizarMetodoPagoDigital(String(req.body.metodoPago ?? ''));
+            const cobro = await crearCobroDigitalUseCase.ejecutar(parqueaderoId, Number(req.params.id), metodoPago);
+            res.status(201).json({
+                mensaje: 'Cobro digital creado. Comparte la referencia con el cliente para que pague desde su aplicación.',
+                data: {
+                    intencionId: cobro.intencionId,
+                    metodoPago: cobro.metodoPago,
+                    monto: cobro.monto,
+                    referenciaExterna: cobro.referenciaExterna,
+                    instruccion: cobro.instruccion
+                }
+            });
+        } catch (error: unknown) {
+            res.status(400).json({ error: error instanceof Error ? error.message : 'No fue posible crear el cobro digital.' });
+        }
+    }
+
+    private static normalizarMetodoPagoDigital(valor: string): 'NEQUI' | 'DAVIPLATA' | 'WOMPI_BRE_B' {
+        const v = valor.toUpperCase();
+        if (v === 'BREVE' || v === 'WOMPI_BRE_B' || v === 'BRE_B' || v === 'LLAVE') return 'WOMPI_BRE_B';
+        if (v === 'NEQUI') return 'NEQUI';
+        if (v === 'DAVIPLATA' || v === 'DAVI') return 'DAVIPLATA';
+        throw new TypeError('El método de pago digital debe ser NEQUI, DAVIPLATA o BREVE.');
     }
 }
 

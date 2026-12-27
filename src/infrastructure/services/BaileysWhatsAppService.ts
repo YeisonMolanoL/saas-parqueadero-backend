@@ -3,14 +3,24 @@ import makeWASocket, {
     DisconnectReason,
     fetchLatestWaWebVersion
 } from '@whiskeysockets/baileys';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import pino from 'pino';
-import qrcode from 'qrcode-terminal';
 import QRCodeBase64 from 'qrcode';
-import type { IWhatsAppService, DTOBienvenidaBaileys, DTOEnvioQRBaileys, DTONotificacionMensualidad, DTORespuestaRenovacionMensualidad, DTOReciboMensualidad, DTOBienvenidaMensualidad, DTOCodigoRecuperacion } from '../../domain/services/IWhatsAppService.js';
+import type { IWhatsAppService, DTOBienvenidaBaileys, DTOEnvioQRBaileys, DTONotificacionMensualidad, DTORespuestaRenovacionMensualidad, DTOReciboMensualidad, DTOBienvenidaMensualidad, DTOCambioTelefonoMensualidad, DTOCodigoRecuperacion, DTOMenuRenovacionMensualidad, DTOInstruccionPagoDigital } from '../../domain/services/IWhatsAppService.js';
+import type { MetodoPagoDigital } from '../../domain/types/clienteMensual.types.js';
+import { obtenerUrlPublicaWeb } from '../config/env.config.js';
 
 export class BaileysWhatsAppService implements IWhatsAppService {
+    private static readonly TIEMPO_ENVIO_MS = 15000;
+    private static readonly TIEMPO_RECONEXION_MS = 5000;
+    private static readonly MAX_REINTENTOS_RECONEXION = 10;
+
     private sock: any;
     private conectado = false;
+    private conectando = false;
+    private reconexionTimer?: NodeJS.Timeout;
+    private reintentosReconexion = 0;
     private oyenteMensajes?: (telefono: string, texto: string) => Promise<void>;
     private qrActual: string | null = null;
 
@@ -21,8 +31,14 @@ export class BaileysWhatsAppService implements IWhatsAppService {
     private telefonosEnEspera = new Set<string>();
 
     async inicializar(): Promise<void> {
-        const { state, saveCreds } = await useMultiFileAuthState('baileys_auth');
-        const { version } = await fetchLatestWaWebVersion({});
+        if (this.conectando) {
+            return;
+        }
+        this.conectando = true;
+        try {
+            const { state, saveCreds } = await useMultiFileAuthState(this.obtenerDirectorioAuth());
+            const { version } = await this.conTimeout(fetchLatestWaWebVersion({}), 10000)
+                .catch(() => ({ version: undefined as never }));
 
         this.sock = makeWASocket({
             version,
@@ -36,18 +52,38 @@ export class BaileysWhatsAppService implements IWhatsAppService {
             const { connection, lastDisconnect, qr } = update;
 
             if (qr) {
-                console.log('\n📲 ESCANEA ESTE CÓDIGO QR CON WHATSAPP:\n');
-                qrcode.generate(qr, { small: true });
                 this.qrActual = await QRCodeBase64.toDataURL(qr);
             }
 
             if (connection === 'close') {
                 this.conectado = false;
+                this.reintentosReconexion += 1;
                 const statusCode = (lastDisconnect?.error as any)?.output?.statusCode;
-                const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
-                console.log('🔴 Conexión de WhatsApp cerrada. Reconectando...', shouldReconnect);
-                if (shouldReconnect) this.inicializar();
+                const sesionInvalida = [
+                    DisconnectReason.loggedOut,          // 401
+                    DisconnectReason.connectionReplaced, // 440
+                    DisconnectReason.badSession,         // 500
+                ].includes(statusCode);
+
+                if (sesionInvalida) {
+                    this.reintentosReconexion = 0;
+                    clearTimeout(this.reconexionTimer);
+                    console.log('🧹 La sesión de WhatsApp es inválida/está desvinculada. Limpiando credenciales para generar un QR nuevo...');
+                    await this.limpiarSesion();
+                } else if (this.reintentosReconexion > BaileysWhatsAppService.MAX_REINTENTOS_RECONEXION) {
+                    console.log('🚫 WhatsApp: se alcanzó el máximo de reintentos de reconexión. Se detiene el ciclo.');
+                    this.cerrarSocket();
+                } else {
+                    console.log(`🔴 Conexión de WhatsApp cerrada. Reconectando (intento ${this.reintentosReconexion})...`);
+                    this.cerrarSocket();
+                    clearTimeout(this.reconexionTimer);
+                    this.reconexionTimer = setTimeout(
+                        () => void this.inicializar(),
+                        BaileysWhatsAppService.TIEMPO_RECONEXION_MS
+                    );
+                }
             } else if (connection === 'open') {
+                this.reintentosReconexion = 0;
                 this.conectado = true;
                 this.qrActual = null;
                 console.log('🟢 WhatsApp conectado exitosamente mediante Baileys.');
@@ -107,6 +143,9 @@ export class BaileysWhatsAppService implements IWhatsAppService {
                 }
             }
         });
+        } finally {
+            this.conectando = false;
+        }
     }
 
     alRecibirMensaje(callback: (telefono: string, texto: string) => Promise<void>): void {
@@ -132,16 +171,17 @@ export class BaileysWhatsAppService implements IWhatsAppService {
             `Registramos tu ingreso al parqueadero a las *${datos.horaIngreso}*.\n\n` +
             `Elige una opción respondiendo con el número: 👇\n\n` +
             `1️⃣ *Pagar*\n` +
-            `2️⃣ *Tiquete de parqueadero*`;
+            `2️⃣ *Tiquete de parqueadero*\n` +
+            `3️⃣ *Enviar mi código QR*`;
 
         let envio: any;
         if (datos.imagenBannerUrl) {
-            envio = await this.sock.sendMessage(jid, {
+            envio = await this.conTimeout(this.sock.sendMessage(jid, {
                 image: { url: datos.imagenBannerUrl },
                 caption: mensajeTexto
-            });
+            }), BaileysWhatsAppService.TIEMPO_ENVIO_MS);
         } else {
-            envio = await this.sock.sendMessage(jid, { text: mensajeTexto });
+            envio = await this.conTimeout(this.sock.sendMessage(jid, { text: mensajeTexto }), BaileysWhatsAppService.TIEMPO_ENVIO_MS);
         }
 
         // Si Baileys nos devuelve la ID de la conversación, la asociamos de inmediato
@@ -155,26 +195,26 @@ export class BaileysWhatsAppService implements IWhatsAppService {
     async enviarImagenQRTiquete(datos: DTOEnvioQRBaileys): Promise<boolean> {
         const jid = this.formatearJid(datos.telefono);
 
-        await this.sock.sendMessage(jid, {
+        await this.conTimeout(this.sock.sendMessage(jid, {
             image: datos.qrBuffer,
             caption: `🎟️ *TIQUETE VIRTUAL - PLACA ${datos.placa}*\n\n` +
                 `Muestra este código QR al operario al momento de tu salida para liquidar la tarifa.`
-        });
+        }), BaileysWhatsAppService.TIEMPO_ENVIO_MS);
 
         return true;
     }
 
-    // Enviar menú de medios de pago formateado
-    async enviarMenuMediosPago(telefono: string): Promise<boolean> {
+    // Enviar menú de medios de pago formateado (dinámico según configuración de cobros digitales)
+    async enviarMenuMediosPago(telefono: string, metodosDigitales: MetodoPagoDigital[] = []): Promise<boolean> {
         const jid = this.formatearJid(telefono);
+        const lineas = metodosDigitales.map((metodo, indice) => {
+            const nombre = metodo === 'NEQUI' ? '*Nequi*' : metodo === 'DAVIPLATA' ? '*Daviplata*' : '*Breve* (llave)';
+            return `${indice + 1}\uFE0F\u20E3 ${nombre}`;
+        });
 
-        const mensajeTexto = `Elige un medio seguro para el pago de esta visita al parqueadero. 👇\n\n` +
-            `1️⃣ *DaviPlata*\n` +
-            `2️⃣ *Tarjetas de crédito (WOMPI)*\n` +
-            `3️⃣ *Nequi*\n` +
-            `0️⃣ *Volver al menú principal*`;
+        const mensajeTexto = ['Elige un medio para el pago de esta visita al parqueadero. 👇', '', ...lineas, '0️⃣ *Volver al menú principal*'].join('\n');
 
-        await this.sock.sendMessage(jid, { text: mensajeTexto });
+        await this.conTimeout(this.sock.sendMessage(jid, { text: mensajeTexto }), BaileysWhatsAppService.TIEMPO_ENVIO_MS);
         return true;
     }
 
@@ -192,7 +232,7 @@ export class BaileysWhatsAppService implements IWhatsAppService {
             `Presenta el tiquete de pago que encuentras en este enlace: 👇\n\n` +
             `${datos.urlWebTiquete}`;
 
-        await this.sock.sendMessage(jid, {
+        await this.conTimeout(this.sock.sendMessage(jid, {
             text: mensajeText,
             linkPreview: {
                 "canonical-url": datos.urlWebTiquete,
@@ -201,7 +241,7 @@ export class BaileysWhatsAppService implements IWhatsAppService {
                 description: `Tiquete de entrada - Placa ${datos.placa}`,
                 jpegThumbnail: null // Puedes adjuntar un Buffer en Base64 con el logo de SmartParking
             }
-        });
+        }), BaileysWhatsAppService.TIEMPO_ENVIO_MS);
 
         return true;
     }
@@ -251,18 +291,22 @@ export class BaileysWhatsAppService implements IWhatsAppService {
         const jid = this.formatearJid(datos.telefono);
         const minutos = datos.minutosGracia ?? 10;
 
-        // Formatear el total a pesos/moneda local (ej. $5.000)
+        // Formatear el total a pesos/moneda local (ej. $ 5.000)
         const valorFormateado = new Intl.NumberFormat('es-CO', {
             style: 'currency',
             currency: 'COP',
             maximumFractionDigits: 0
         }).format(datos.totalPagado);
 
-        const mensajeTexto = `Gracias *${datos.placa}*, hemos recibido tu pago por valor de *${valorFormateado}*.\n` +
+        const mensajeTexto = datos.totalPagado <= 0
+            ? `Gracias *${datos.placa}*, tu permanencia quedó cubierta por tu mensualidad (*sin costo adicional*).\n` +
+            `Tienes *${minutos} minutos* para salir del parqueadero.\n` +
+            `¡Gracias por visitar *${datos.nombreParqueadero}*! 🚗💨`
+            : `Gracias *${datos.placa}*, hemos recibido tu pago por valor de *${valorFormateado}*.\n` +
             `Tienes *${minutos} minutos* para salir del parqueadero o empezará un nuevo cobro.\n` +
             `¡Gracias por visitar *${datos.nombreParqueadero}*! 🚗💨`;
 
-        await this.sock.sendMessage(jid, { text: mensajeTexto });
+        await this.conTimeout(this.sock.sendMessage(jid, { text: mensajeTexto }), BaileysWhatsAppService.TIEMPO_ENVIO_MS);
         return true;
     }
 
@@ -300,8 +344,28 @@ export class BaileysWhatsAppService implements IWhatsAppService {
         return 'Buenas noches';
     }
 
-    async enviarMenuRenovacionMensualidad(datos: { telefono: string; placa: string }): Promise<boolean> {
-        const mensaje = `Elige el medio para renovar la mensualidad para la placa *${datos.placa}*:\n\n1. *Efectivo*\n0. *Cancelar*`;
+    async enviarMenuRenovacionMensualidad(datos: DTOMenuRenovacionMensualidad): Promise<boolean> {
+        const lineasMetodos = datos.metodosDigitales.map((metodo, indice) => {
+            if (metodo === 'WOMPI_BRE_B') return `${indice + 2}. *Breve* (llave)`;
+            if (metodo === 'DAVIPLATA') return `${indice + 2}. *Daviplata*`;
+            return `${indice + 2}. *Nequi*`;
+        });
+        const mensaje = [
+            `Elige el medio para renovar la mensualidad para la placa *${datos.placa}*:`,
+            '',
+            '1. *Efectivo*',
+            ...lineasMetodos,
+            '0. *Cancelar*'
+        ].join('\n');
+        await this.enviarTextoConMapeoTelefono(datos.telefono, mensaje);
+        return true;
+    }
+
+    async enviarInstruccionPagoDigital(datos: DTOInstruccionPagoDigital): Promise<boolean> {
+        const destinatario = datos.nombreCliente.trim()
+            ? this.formatearDestinatario(datos.nombreCliente, datos.tratamiento)
+            : 'Hola';
+        const mensaje = `${destinatario}.\n\n${datos.textoInstruccion}\n\nCuando registres el pago en caja, el cobro de la placa *${datos.placa}* quedará confirmado.`;
         await this.enviarTextoConMapeoTelefono(datos.telefono, mensaje);
         return true;
     }
@@ -358,6 +422,44 @@ export class BaileysWhatsAppService implements IWhatsAppService {
             `Vigencia hasta: *${fechaVencimiento}*\n\n` +
             `Gracias por preferir *${datos.nombreParqueadero}*.`;
         await this.enviarTextoConMapeoTelefono(datos.telefono, mensaje);
+
+        if (datos.codigoQr?.trim()) {
+            try {
+                const urlQr = `${obtenerUrlPublicaWeb()}/m/${datos.codigoQr}`;
+                const qrBuffer = await QRCodeBase64.toBuffer(urlQr, { type: 'png', width: 300, margin: 2 });
+                await this.conTimeout(this.sock.sendMessage(this.formatearJid(datos.telefono), {
+                    image: qrBuffer,
+                    caption: `🔖 *QR DE TU MENSUALIDAD - PLACA ${datos.placa}*\n\n` +
+                        `Guarda este código: al escanearlo, el sistema te indica si el vehículo está *dentro* del parqueadero o si ya salió, junto con la vigencia de tu mensualidad.`
+                }), BaileysWhatsAppService.TIEMPO_ENVIO_MS);
+            } catch (error: unknown) {
+                console.error('No fue posible enviar el QR de la mensualidad.', error);
+            }
+        }
+
+        return true;
+    }
+
+    async enviarNuevoQrMensualidad(datos: DTOCambioTelefonoMensualidad): Promise<boolean> {
+        const saludo = this.obtenerSaludoFormal();
+        const destinatario = this.formatearDestinatario(datos.nombreCliente, datos.tratamiento);
+        const mensaje = `${saludo}, ${destinatario}. Actualizamos el número de contacto registrado en *${datos.nombreParqueadero}* para la placa *${datos.placa}*.\n\n` +
+            `Este es tu *nuevo código QR de mensualidad*. Guárdalo: al escanearlo verás si el vehículo está *dentro* del parqueadero, su estado y la vigencia de tu mensualidad.`;
+        await this.enviarTextoConMapeoTelefono(datos.telefono, mensaje);
+
+        if (datos.codigoQr?.trim()) {
+            try {
+                const urlQr = `${obtenerUrlPublicaWeb()}/m/${datos.codigoQr}`;
+                const qrBuffer = await QRCodeBase64.toBuffer(urlQr, { type: 'png', width: 300, margin: 2 });
+                await this.conTimeout(this.sock.sendMessage(this.formatearJid(datos.telefono), {
+                    image: qrBuffer,
+                    caption: `🔖 *QR DE TU MENSUALIDAD - PLACA ${datos.placa}*`
+                }), BaileysWhatsAppService.TIEMPO_ENVIO_MS);
+            } catch (error: unknown) {
+                console.error('No fue posible enviar el QR actualizado de la mensualidad.', error);
+            }
+        }
+
         return true;
     }
 
@@ -370,7 +472,7 @@ export class BaileysWhatsAppService implements IWhatsAppService {
     private async enviarTextoConMapeoTelefono(telefono: string, mensaje: string): Promise<void> {
         const telefonoLimpio = this.normalizarTelefono(telefono);
         this.telefonosEnEspera.add(telefonoLimpio);
-        const envio = await this.sock.sendMessage(this.formatearJid(telefono), { text: mensaje });
+        const envio: any = await this.conTimeout(this.sock.sendMessage(this.formatearJid(telefono), { text: mensaje }), BaileysWhatsAppService.TIEMPO_ENVIO_MS);
         const remoteJid = envio?.key?.remoteJid;
         if (remoteJid) {
             this.mapaLidATelefono.set(remoteJid, telefonoLimpio);
@@ -384,6 +486,48 @@ export class BaileysWhatsAppService implements IWhatsAppService {
             : telefonoLimpio;
     }
 
+    /**
+     * Ejecuta una promesa acotándola a un tiempo máximo para que una
+     * operación de red colgada (p. ej. envío de WhatsApp) nunca bloquee
+     * la aplicación ni agote recursos indefinidamente.
+     */
+    private async conTimeout<T>(promesa: Promise<T>, ms: number): Promise<T> {
+        promesa.then(() => { }, () => { });
+        let temporizador: NodeJS.Timeout | undefined;
+        const temporizadorPromesa = new Promise<never>((_, rechazar) => {
+            temporizador = setTimeout(() => {
+                rechazar(new Error(`Tiempo de espera agotado (${ms} ms).`));
+            }, ms);
+        });
+        try {
+            return await Promise.race([promesa, temporizadorPromesa]);
+        } finally {
+            if (temporizador) clearTimeout(temporizador);
+        }
+    }
+
+    /**
+     * Directorio donde se guardan las credenciales de sesión de Baileys.
+     * Se puede aislar por proceso/instancia con la variable WHATSAPP_AUTH_DIR
+     * (evita que dos instancias compartan el mismo par de keys de WhatsApp).
+     */
+    private obtenerDirectorioAuth(): string {
+        return process.env.WHATSAPP_AUTH_DIR?.trim() || 'baileys_auth';
+    }
+
+    private cerrarSocket(): void {
+        if (this.sock) {
+            this.sock.ev.removeAllListeners('connection.update');
+            this.sock.ev.removeAllListeners('messages.upsert');
+            try {
+                this.sock.end(undefined);
+            } catch {
+                // el socket ya estaba cerrado
+            }
+            this.sock = null;
+        }
+    }
+
     async enviarCodigoRecuperacion(datos: DTOCodigoRecuperacion): Promise<boolean> {
         const mensaje = `${this.obtenerSaludoFormal()}, *${datos.nombre}*.\n\n` +
             `Usa el siguiente código para restablecer tu PIN de acceso al parqueadero:\n\n` +
@@ -391,6 +535,33 @@ export class BaileysWhatsAppService implements IWhatsAppService {
             `El código es válido por *${datos.minutosValidez} minutos*. No lo compartas con nadie.`;
         await this.enviarTextoConMapeoTelefono(datos.telefono, mensaje);
         return true;
+    }
+
+    /**
+     * Cierra la sesión actual, elimina las credenciales locales (baileys_auth)
+     * y reinicia la conexión para generar un código QR nuevo de vinculación.
+     */
+    async desvincular(): Promise<void> {
+        await this.limpiarSesion();
+    }
+
+    /**
+     * Limpia la sesión local de WhatsApp y vuelve a inicializar la conexión.
+     * Se usa tanto para la desvinculación manual (botón) como para la
+     * auto-sanación cuando Baileys detecta credenciales rotas o desvinculadas.
+     */
+    private async limpiarSesion(): Promise<void> {
+        if (this.sock) {
+            this.sock.ev.removeAllListeners('connection.update');
+            this.sock.end(undefined);
+            this.sock = null;
+        }
+        await rm(join(process.cwd(), this.obtenerDirectorioAuth()), { recursive: true, force: true });
+        this.conectado = false;
+        this.qrActual = null;
+        this.mapaLidATelefono.clear();
+        this.telefonosEnEspera.clear();
+        await this.inicializar();
     }
 
     obtenerQr(): string | null {
