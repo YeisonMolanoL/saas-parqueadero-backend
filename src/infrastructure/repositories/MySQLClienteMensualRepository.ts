@@ -1,3 +1,4 @@
+import { registrarEventoInterno } from './NotificacionesInternasOutbox.js';
 import type { IClienteMensualRepository } from '../../domain/repositories/IClienteMensualRepository.js';
 import type {
     IClienteMensual,
@@ -247,7 +248,7 @@ export class MySQLClienteMensualRepository implements IClienteMensualRepository 
             AND (? IS NULL OR estado = ?)
         `;
         const [rows] = await dbPool.execute<ClienteRow[]>(`
-            SELECT id, parqueadero_id, usuario_id, placa, nombre_propietario, tratamiento,
+            SELECT id, codigo_consulta, parqueadero_id, usuario_id, placa, nombre_propietario, tratamiento,
                    telefono_whatsapp, documento_identidad, dia_pago_mensual, fecha_inicio, fecha_vencimiento, estado, creado_en
             FROM clientes_mensuales
             WHERE ${condicion}
@@ -421,6 +422,7 @@ export class MySQLClienteMensualRepository implements IClienteMensualRepository 
             }
             await this.marcarIntencionPagada(connection, datos, pago.id);
             await this.insertarNotificacionRenovada(connection, datos.parqueaderoId, datos.clienteMensualId, periodo.fechaVencimiento);
+            await registrarEventoInterno(connection, `cliente:${pago.id}`, 'RENOVACION_CLIENTE', datos.parqueaderoId, { pagoId: pago.id, clienteMensualId: datos.clienteMensualId });
             await connection.commit();
             return pago;
         } catch (error: unknown) {
@@ -536,6 +538,7 @@ export class MySQLClienteMensualRepository implements IClienteMensualRepository 
     private mapearCliente(fila: ClienteRow): IClienteMensual {
         return {
             id: fila.id,
+            codigoQr: fila.codigo_consulta,
             parqueaderoId: fila.parqueadero_id,
             placa: fila.placa,
             nombreCliente: fila.nombre_propietario,

@@ -2,6 +2,7 @@ import type { RowDataPacket } from 'mysql2';
 
 export interface ClienteRow extends RowDataPacket {
     id: number;
+    codigo_consulta?: string;
     parqueadero_id: number;
     usuario_id: number | null;
     placa: string;

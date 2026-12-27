@@ -102,6 +102,9 @@ import { MySQLCalendarioHabilRepository } from './infrastructure/repositories/My
 import { ActualizarEstadosSaasUseCase } from './application/use-cases/ActualizarEstadosSaasUseCase.js';
 import { MySQLParqueaderoRepository } from './infrastructure/repositories/MySQLParqueaderoRepository.js';
 import { ProcesadorEstadosSaas } from './infrastructure/services/ProcesadorEstadosSaas.js';
+import { ProcesadorNotificacionesInternas } from './infrastructure/services/ProcesadorNotificacionesInternas.js';
+import notificacionesInternasRoutes from './presentation/routes/notificacionesInternas.routes.js';
+import consultaMensualidadQrRoutes from './presentation/routes/consultaMensualidadQr.routes.js';
 
 import authRoutes from './presentation/routes/auth.routes.js';
 import entradaRoutes from './presentation/routes/entrada.routes.js';
@@ -145,7 +148,9 @@ app.use('/api/v1/tickets', ticketRoutes);
 app.use('/api/v1/turnos', turnoRoutes);
 app.use('/api/v1/egresos', egresoRoutes);
 app.use('/api/v1/tarifas', tarifaRoutes);
+app.use('/api/v1/clientes-mensuales/qr', consultaMensualidadQrRoutes);
 app.use('/api/v1/clientes-mensuales', clienteMensualRoutes);
+app.use('/api/v1/notificaciones', notificacionesInternasRoutes);
 app.use('/api/v1/configuracion-mensualidades', configuracionMensualidadRoutes);
 app.use('/api/v1/admin', superAdminParqueaderoRoutes);
 app.use('/api/v1/mi-perfil', miPerfilRoutes);
@@ -194,6 +199,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const startServer = async () => {
     // 1. Validar conexión a MySQL antes de abrir el puerto
     await checkDatabaseConnection();
+    new ProcesadorNotificacionesInternas().iniciar();
     new ProcesadorEstadosSaas(new ActualizarEstadosSaasUseCase(new MySQLParqueaderoRepository()), 60 * 60 * 1000).iniciar();
 
     // 2. 🚀 NUEVO: Inicializar conexión con WhatsApp (Baileys)

@@ -1,3 +1,4 @@
+import { registrarEventoInterno } from './NotificacionesInternasOutbox.js';
 import type { ResultSetHeader, RowDataPacket } from 'mysql2';
 import type { PoolConnection } from 'mysql2/promise';
 import { dbPool } from '../database/mysql.config.js';
@@ -82,6 +83,7 @@ export class MySQLParqueaderoRepository implements IParqueaderoRepository {
             `, [parqueaderoId, plan.id, fechaInicio, fechaInicio, plan.precio_mensual, datos.metodoPago, datos.transaccionId.trim()]);
             await connection.execute(`UPDATE parqueaderos SET estado = 'ACTIVO' WHERE id = ?`, [parqueaderoId]);
             await this.registrarAuditoria(connection, parqueaderoId, usuarioId, 'RENOVACION_SUSCRIPCION_SAAS', `Suscripción ${suscripcion.insertId}`);
+            await registrarEventoInterno(connection, `saas:${suscripcion.insertId}`, 'RENOVACION_SAAS', parqueaderoId, { suscripcionId: suscripcion.insertId, planId: plan.id });
             await connection.commit();
             return suscripcion.insertId;
         } catch (error: unknown) {
