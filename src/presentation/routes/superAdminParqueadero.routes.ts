@@ -3,7 +3,7 @@ import { SuperAdminParqueaderoController } from '../controllers/SuperAdminParque
 import { SuperAdminPlanController } from '../controllers/SuperAdminPlanController.js';
 import { authenticateToken, requireSuperAdmin } from '../middlewares/auth.middleware.js';
 
-const router = Router();
+const router: Router = Router();
 router.use(authenticateToken, requireSuperAdmin);
 router.get('/parqueaderos', SuperAdminParqueaderoController.listar);
 router.get('/parqueaderos/:id', SuperAdminParqueaderoController.detalle);

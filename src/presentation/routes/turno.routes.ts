@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { TurnoController } from '../controllers/TurnoController.js';
 import { authenticateToken, requireParqueaderoOperativo, requireRoles } from '../middlewares/auth.middleware.js';
 
-const router = Router();
+const router: Router = Router();
 
 router.use(authenticateToken, requireParqueaderoOperativo);
 

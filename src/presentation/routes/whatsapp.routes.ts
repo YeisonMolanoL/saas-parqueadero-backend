@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { authenticateToken, requireParqueaderoOperativo, requireRoles } from '../middlewares/auth.middleware.js';
 import { WhatsAppConfigController } from '../controllers/WhatsAppConfigController.js';
 
-const router = Router();
+const router: Router = Router();
 
 /**
  * GET /api/v1/whatsapp/qr

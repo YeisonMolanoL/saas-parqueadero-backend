@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { MiPerfilController } from '../controllers/MiPerfilController.js';
 import { authenticateToken, requireRoles } from '../middlewares/auth.middleware.js';
 
-const router = Router();
+const router: Router = Router();
 router.use(authenticateToken, requireRoles('ADMIN_PARQUEADERO'));
 router.get('/parqueadero', MiPerfilController.parqueaderoPropio);
 router.patch('/parqueadero', MiPerfilController.actualizarParqueadero);

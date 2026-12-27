@@ -3,7 +3,7 @@ import type { Request, Response } from 'express';
 import { AuthController } from '../controllers/AuthController.js';
 import { authenticateToken } from '../middlewares/auth.middleware.js';
 
-const router = Router();
+const router: Router = Router();
 
 // POST /api/v1/auth/login-operario
 router.post('/login-operario', AuthController.loginOperario);

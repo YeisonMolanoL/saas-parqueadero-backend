@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { TarifaController } from '../controllers/TarifaController.js';
 import { authenticateToken, requireParqueaderoOperativo, requireRoles } from '../middlewares/auth.middleware.js';
 
-const router = Router();
+const router: Router = Router();
 
 router.use(authenticateToken, requireParqueaderoOperativo);
 

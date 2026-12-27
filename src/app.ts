@@ -116,6 +116,7 @@ import miPerfilRoutes from './presentation/routes/miPerfil.routes.js';
 import operarioRoutes from './presentation/routes/operario.routes.js';
 import reporteRoutes from './presentation/routes/reporte.routes.js';
 import calendarioHabilRoutes from './presentation/routes/calendarioHabil.routes.js';
+import disponibilidadRoutes from './presentation/routes/disponibilidad.routes.js';
 
 import whatsappRoutes from './presentation/routes/whatsapp.routes.js';
 dotenv.config();
@@ -150,6 +151,7 @@ app.use('/api/v1/admin', superAdminParqueaderoRoutes);
 app.use('/api/v1/mi-perfil', miPerfilRoutes);
 app.use('/api/v1/operarios', operarioRoutes);
 app.use('/api/v1/reportes', reporteRoutes);
+app.use('/api/v1/disponibilidad', disponibilidadRoutes);
 app.use('/api/v1/dias-no-habiles', calendarioHabilRoutes);
 
 app.use('/api/v1/whatsapp', whatsappRoutes);

@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { TicketController } from '../controllers/TicketController.js';
 import { authenticateToken, requireParqueaderoOperativo, requireRoles } from '../middlewares/auth.middleware.js';
 
-const router = Router();
+const router: Router = Router();
 
 // Ruta pública para consultar estado del ticket escaneando el QR
 router.get('/qr/:codigoQr', TicketController.consultarPorQr);
