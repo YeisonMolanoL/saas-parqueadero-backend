@@ -1,6 +1,5 @@
 export interface IClienteMensual {
     id: number;
-    codigoQr?: string | undefined;
     parqueaderoId: number;
     placa: string;
     codigoQr?: string | undefined;

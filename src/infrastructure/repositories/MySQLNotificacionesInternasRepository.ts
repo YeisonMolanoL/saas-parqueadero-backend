@@ -50,31 +50,22 @@ export class MySQLNotificacionesInternasRepository implements INotificacionesInt
 
     async consultarQr(codigo: string): Promise<unknown | null> {
         const [rows] = await dbPool.execute<RowDataPacket[]>(`
-            SELECT c.placa, c.nombre_propietario, c.tratamiento, c.parqueadero_id, c.fecha_vencimiento, c.estado,
-                   p.nombre_comercial, COALESCE(cfg.dias_anticipacion, 2) AS dias,
-                   t.id AS ticket_id, t.fecha_entrada, t.tipo_vehiculo, o.id AS recordatorio_id
-            FROM clientes_mensuales c JOIN parqueaderos p ON p.id = c.parqueadero_id
+            SELECT c.fecha_vencimiento, c.estado, COALESCE(cfg.dias_anticipacion, 2) AS dias, o.id AS recordatorio_id
+            FROM clientes_mensuales c
             LEFT JOIN configuracion_notificaciones_internas cfg ON cfg.parqueadero_id = c.parqueadero_id
-            LEFT JOIN tickets t ON t.parqueadero_id = c.parqueadero_id AND t.placa = c.placa AND t.estado = 'ACTIVO'
             LEFT JOIN notificaciones_outbox o ON o.clave_evento = CONCAT('recordatorio:', c.id, ':', c.fecha_vencimiento) AND o.estado = 'PROCESADO'
-            WHERE c.codigo_consulta = ? ORDER BY t.id DESC LIMIT 1
+            WHERE c.codigo_qr = ? LIMIT 1
         `, [codigo]);
         const r = rows[0];
         if (!r) return null;
         const hoy = fechaCalendario(new Date());
         const vigente = r.estado !== 'CANCELADA' && r.fecha_vencimiento >= hoy;
-        return {
-            placa: r.placa, nombreCliente: r.nombre_propietario, tratamiento: r.tratamiento,
-            parqueaderoId: r.parqueadero_id, nombreParqueadero: r.nombre_comercial,
-            fechaVencimiento: r.fecha_vencimiento, estadoMensualidad: r.estado,
-            mensualidadVigente: vigente,
-            avisoVencimiento: r.recordatorio_id && correspondeRecordatorio(hoy, r.fecha_vencimiento, Number(r.dias), vigente) ? { fechaVencimiento: r.fecha_vencimiento } : null,
-            vehiculo: r.ticket_id ? { estado: 'DENTRO', ticketActivo: { ticketId: r.ticket_id, fechaEntrada: r.fecha_entrada, tipoVehiculo: r.tipo_vehiculo } } : { estado: 'FUERA' }
-        };
+        return r.recordatorio_id && correspondeRecordatorio(hoy, r.fecha_vencimiento, Number(r.dias), vigente)
+            ? { fechaVencimiento: r.fecha_vencimiento } : null;
     }
 
     async existeQr(parqueaderoId: number, codigo: string): Promise<boolean> {
-        const [rows] = await dbPool.execute<RowDataPacket[]>(`SELECT id FROM clientes_mensuales WHERE parqueadero_id = ? AND codigo_consulta = ? LIMIT 1`, [parqueaderoId, codigo]);
+        const [rows] = await dbPool.execute<RowDataPacket[]>(`SELECT id FROM clientes_mensuales WHERE parqueadero_id = ? AND codigo_qr = ? LIMIT 1`, [parqueaderoId, codigo]);
         return rows.length > 0;
     }
 }
